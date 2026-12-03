@@ -1,3 +1,12 @@
+# Note
+If the MeetBar is not launching, or upon executing run.bat if you see below error in CMD, follow the given steps.
+Error - "This is a company security setting - Please ask IT whether local scripts can be enabled for you. MeetBar cannot start until then"
+Solution"
+Open PowerShell (non-admin mode is also fine) and run below 2 commands
+- Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+- Get-ChildItem -Recurse "C:\path\to\MeetBar" | Unblock-File
+  Replace the "C:\path\to\MeetBar" with the folder path where you extracted the downloaded MeetBar .zip file.
+
 # MeetBar
 
 A slim, always-visible bar for your Windows desktop that shows your day's
