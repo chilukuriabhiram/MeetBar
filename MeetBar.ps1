@@ -16,7 +16,7 @@
 # Everything adjustable lives in Settings (right-click the bar) and is saved
 # to meetbar_settings.json next to this file.
 
-$AppVersion   = '2.4.0'
+$AppVersion   = '2.7.1'
 $BlockMinutes = 30
 $BlockInset   = 4      # space above and below the pills
 $BlockGap     = 2      # space between pills
@@ -379,10 +379,14 @@ $S = @{
     PulseMinutes = 10          # ...starting this many minutes before the meeting
     SmoothNow = $false         # the now line glides to its new place instead of jumping
     FridayMode = $false        # "Weekend loading" pill on Friday afternoons
-    FreeStreak = $false        # nudge when a long free stretch begins
+    FreeStreak = $false        # cheer message inside the first 3 free blocks when a long free stretch begins
+    BalanceConfetti = $true    # small confetti along the free edge of the bar when a balance/cheer message appears
     MoodMessages = $false      # balance mode: pick from a pool of lines instead of one fixed line
     BalanceAutoClose = $false  # balance message hides itself after BalanceSeconds (else only the X closes it)
     BalanceSeconds = 30
+    FridayAutoClose = $false   # Friday mode: hide the 'Weekend loading' pill by itself after FridaySeconds (a click always hides it)
+    FridaySeconds = 60
+    ConfettiSeconds = 3        # how long the end-of-Friday confetti lasts (a click stops it)
     Countdown = 'off'          # next-meeting countdown: off | bar | tray | both
     SoundPing = $false         # soft chime one minute before a meeting
     Time24Hour = $true     # false = 12-hour clock with AM/PM
@@ -426,6 +430,8 @@ function Load-Settings {
     if (@('off', 'bar', 'tray', 'both') -notcontains [string]$S.Countdown) { $S.Countdown = 'off' }
     if ($S.PulseMinutes -lt 1 -or $S.PulseMinutes -gt 60) { $S.PulseMinutes = 10 }
     if ($S.BalanceSeconds -lt 3 -or $S.BalanceSeconds -gt 600) { $S.BalanceSeconds = 30 }
+    if ($S.FridaySeconds -lt 3 -or $S.FridaySeconds -gt 3600) { $S.FridaySeconds = 60 }
+    if ($S.ConfettiSeconds -lt 1 -or $S.ConfettiSeconds -gt 30) { $S.ConfettiSeconds = 3 }
 }
 Load-Settings
 
@@ -448,10 +454,14 @@ $script:LastNear    = Get-Date
 $script:StartRecovered = $false
 $script:ResizeScale = 1.0
 $script:Bg = '#202020'; $script:Fg = '#ffffff'; $script:Edge = '#3a3a3a'
-$script:BalanceState = ''; $script:BalanceDismissed = $false; $script:MoodSeed = 0; $script:BalanceShownAt = Get-Date
+$script:BalanceState = ''; $script:BalanceDismissed = $false; $script:MoodSeed = 0; $script:BalanceShownAt = Get-Date; $script:BalanceShownFor = ''
 $script:PopupCluster = -1
 $script:Locked = $false; $script:WasSlow = $false; $script:LastTick = Get-Date
 $script:Pinged = @{}; $script:ConfettiDay = [DateTime]::MinValue
+$script:FridayDay = [DateTime]::MinValue; $script:FridayShownAt = $null; $script:FridayDismissed = $false
+$script:ConfettiLayer = $null
+$script:EdgePending = $false; $script:StreakKey = ''; $script:StreakStart = [DateTime]::MinValue; $script:StreakEnd = [DateTime]::MinValue; $script:StreakNoteN = 0
+$script:EdgeWin = @{}; $script:CheerPick = @{}
 $script:LastNowX = $null; $script:LastNowDay = 0; $script:JoinRight = 100.0
 $script:Pal = @{}
 $script:HoverIdx = -1; $script:HoverKey = ''; $script:PopupOver = $false; $script:Pop = $null
@@ -1339,18 +1349,31 @@ function New-DateBlock([DateTime]$day, [double]$blockH) {
 $script:BalanceTimer = New-Object System.Windows.Threading.DispatcherTimer
 $script:BalanceTimer.Add_Tick({ $script:BalanceTimer.Stop(); Draw-Bar })
 
+function Get-BalanceConfettiSeconds {
+    # The confetti lasts as long as the message (auto-hide time), at most 15 seconds.
+    if ($S.BalanceAutoClose) { return [double][Math]::Min(15, [Math]::Max(2, $S.BalanceSeconds)) }
+    return 10.0
+}
+
 function Get-BalanceState {
     # '' (normal), 'early' or 'late'. Closing the message hides it until the state changes.
     $st = ''
-    if ($S.BalanceMode) {
+    # With confetti on, the very first message waits for the start-up timer, so both begin together.
+    if ($S.BalanceMode -and ($script:EdgeArmed -or -not $S.BalanceConfetti)) {
         $n = Get-Date
         $d = [DateTime]::Today
         if ($n -lt $d.AddHours($S.StartHour)) { $st = 'early' }
         elseif ($n -ge $d.AddHours($S.EndHour)) { $st = 'late' }
     }
-    if ($st -ne $script:BalanceState) { $script:BalanceState = $st; $script:BalanceDismissed = $false; $script:MoodSeed = Get-Random -Maximum 1000; $script:BalanceShownAt = Get-Date }
-    if ($S.BalanceAutoClose -and $st -ne '' -and -not $script:BalanceDismissed -and ((Get-Date) - $script:BalanceShownAt).TotalSeconds -ge $S.BalanceSeconds) { $script:BalanceDismissed = $true }
-    if ($script:BalanceDismissed -or $script:DayOffset -ne 0) { return '' }
+    if ($st -ne $script:BalanceState) { $script:BalanceState = $st; $script:BalanceDismissed = $false; $script:MoodSeed = Get-Random -Maximum 1000; $script:BalanceShownAt = Get-Date; if ($st -ne '') { $script:EdgePending = $true; $script:EdgeSecs = Get-BalanceConfettiSeconds } }
+    if ($script:BalanceDismissed -or $script:DayOffset -ne 0 -or $st -eq '') { $script:BalanceShownFor = ''; return '' }
+    # The auto-hide time counts from the moment the message is first really on screen.
+    if ($script:BalanceShownFor -ne $st) { $script:BalanceShownFor = $st; $script:BalanceShownAt = Get-Date }
+    if ($S.BalanceAutoClose -and ((Get-Date) - $script:BalanceShownAt).TotalSeconds -ge $S.BalanceSeconds) {
+        $script:BalanceDismissed = $true; $script:BalanceShownFor = ''
+        Stop-EdgeConfetti
+        return ''
+    }
     return $st
 }
 
@@ -1444,15 +1467,46 @@ function New-InfoPill([string]$text, [string]$accent, [double]$frac, [double]$h,
     return $b
 }
 
+$script:FridayTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:FridayTimer.Add_Tick({ $script:FridayTimer.Stop(); Draw-Bar })
+
 function Get-FridayPill([DateTime]$now, [DateTime]$day) {
     # "Weekend loading..." on Friday afternoons, from 12:00 to the end of the working day.
     if (-not $S.FridayMode -or $now.DayOfWeek -ne 'Friday') { return $null }
     $from = $day.AddHours(12)
     $to   = $day.AddHours($S.EndHour)
     if ($to -le $from -or $now -lt $from -or $now -ge $to) { return $null }
+    if ($script:FridayDay -ne $day.Date) { $script:FridayDay = $day.Date; $script:FridayShownAt = $null; $script:FridayDismissed = $false }
+    if ($script:FridayDismissed) { return $null }
+    if ($null -eq $script:FridayShownAt) { $script:FridayShownAt = $now }
+    if ($S.FridayAutoClose -and ($now - $script:FridayShownAt).TotalSeconds -ge $S.FridaySeconds) { $script:FridayDismissed = $true; return $null }
+    if ($S.FridayAutoClose -and -not $script:FridayTimer.IsEnabled) {
+        $script:FridayTimer.Interval = [TimeSpan]::FromSeconds([Math]::Max(0.5, $S.FridaySeconds - ($now - $script:FridayShownAt).TotalSeconds))
+        $script:FridayTimer.Start()
+    }
     $frac = ($now - $from).TotalSeconds / ($to - $from).TotalSeconds
     $pct  = [int][Math]::Min(99, [Math]::Floor($frac * 100))
     return @{ Text = ('Weekend loading... ' + $pct + '%'); Frac = $frac }
+}
+
+function Get-FreeGaps([DateTime]$now, [DateTime]$vs, [DateTime]$ve) {
+    # Free stretches of 3 or more blocks inside the visible hours that are not over yet. A stretch
+    # that is already running starts at the current time.
+    $need = 3 * $BlockMinutes
+    $out = @()
+    $cur = $vs
+    $evs = @($script:Events | Where-Object { $_.End -gt $vs -and $_.Start -lt $ve } | Sort-Object Start)
+    $edges = @()
+    foreach ($e in $evs) { $edges += ,@($e.Start, $e.End) }
+    $edges += ,@($ve, $ve)
+    foreach ($ed in $edges) {
+        $gs = $cur
+        if ($gs -lt $now) { $gs = $now }
+        $ge = $ed[0]
+        if (($ge - $gs).TotalMinutes -ge $need) { $out += @{ Start = $gs; End = $ge } }
+        if ($ed[1] -gt $cur) { $cur = $ed[1] }
+    }
+    return $out
 }
 
 function Get-StreakBlocks([DateTime]$now, [DateTime]$ve) {
@@ -1467,7 +1521,7 @@ function Get-StreakBlocks([DateTime]$now, [DateTime]$ve) {
     }
     if (($now - $gapStart).TotalMinutes -gt 15) { return 0 }
     $n = [int][Math]::Floor(($gapEnd - $now).TotalMinutes / $BlockMinutes)
-    if ($n -ge 3) { return $n }
+    if ($n -ge 3) { $script:StreakStart = $gapStart; $script:StreakEnd = $gapEnd; return $n }
     return 0
 }
 
@@ -1527,14 +1581,33 @@ function Apply-Glide($el, [double]$half, [double]$nowX) {
     $el.BeginAnimation([System.Windows.Controls.Canvas]::LeftProperty, $a)
 }
 
-function Start-Confetti {
-    # A short burst of confetti across the bar (Friday mode, once, when the working day ends).
+function Stop-Confetti {
     try {
+        $script:ConfettiTimer.Stop()
+        if ($script:ConfettiLayer) { [void]$canvas.Children.Remove($script:ConfettiLayer) }
+    } catch { }
+    $script:ConfettiLayer = $null
+}
+
+$script:ConfettiTimer = New-Object System.Windows.Threading.DispatcherTimer
+$script:ConfettiTimer.Add_Tick({ Stop-Confetti })
+
+function Start-Confetti {
+    # A burst of confetti across the bar (Friday mode, once, when the working day ends).
+    # It lasts ConfettiSeconds; a click on the bar stops it. It lives in its own layer so the
+    # regular redraws do not wipe it.
+    try {
+        Stop-Confetti
+        $ms = [double]$S.ConfettiSeconds * 1000.0
         $cols = @('#e74c3c', '#f1c40f', '#2ecc71', '#3498db', '#9b59b6', '#e67e22')
         $rnd = New-Object System.Random
         $w = $window.ActualWidth
         $h = [double]$S.BarHeight
-        for ($i = 0; $i -lt 30; $i++) {
+        $layer = New-Object System.Windows.Controls.Canvas
+        $layer.IsHitTestVisible = $false
+        $layer.Width = $w; $layer.Height = $h
+        [System.Windows.Controls.Panel]::SetZIndex($layer, 9000)
+        for ($i = 0; $i -lt 40; $i++) {
             $r = New-Object System.Windows.Shapes.Rectangle
             $r.Width = 5; $r.Height = 5
             $r.Fill = New-Brush $cols[$rnd.Next(0, $cols.Count)]
@@ -1543,15 +1616,19 @@ function Start-Confetti {
             [System.Windows.Controls.Canvas]::SetTop($r, -6)
             $tt = New-Object System.Windows.Media.TranslateTransform
             $r.RenderTransform = $tt
-            $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(900 + $rnd.Next(0, 900)))
+            $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds($ms * (0.4 + 0.4 * $rnd.NextDouble())))
             $ay = [System.Windows.Media.Animation.DoubleAnimation]::new(0.0, ($h + 8), $dur)
-            $ay.BeginTime = [TimeSpan]::FromMilliseconds($rnd.Next(0, 500))
+            $ay.BeginTime = [TimeSpan]::FromMilliseconds($ms * 0.2 * $rnd.NextDouble())
             $tt.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $ay)
             $ao = [System.Windows.Media.Animation.DoubleAnimation]::new(1.0, 0.0, $dur)
             $ao.BeginTime = $ay.BeginTime
             $r.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $ao)
-            [void]$canvas.Children.Add($r)
+            [void]$layer.Children.Add($r)
         }
+        $script:ConfettiLayer = $layer
+        [void]$canvas.Children.Add($layer)
+        $script:ConfettiTimer.Interval = [TimeSpan]::FromMilliseconds($ms + 300)
+        $script:ConfettiTimer.Start()
     } catch { }
 }
 
@@ -1573,10 +1650,131 @@ function Log-Error([string]$where, $err) {
 
 function Draw-Bar {
     try { Draw-BarCore } catch { Log-Error 'Draw-Bar' $_ }
+    if ($script:EdgePending) {
+        $script:EdgePending = $false
+        # Never during start-up and never inside the draw itself: a launch-time message waits for
+        # the short start-up timer; later ones play from a short one-shot timer.
+        if ($script:EdgeArmed) { $script:EdgeKick.Stop(); $script:EdgeKick.Start() } else { $script:EdgeDeferred = $true }
+    }
+}
+
+$script:EdgeArmed = $false; $script:EdgeDeferred = $false; $script:EdgeSecs = 3.3
+$script:EdgeArm = New-Object System.Windows.Threading.DispatcherTimer
+$script:EdgeArm.Interval = [TimeSpan]::FromMilliseconds(2000)
+$script:EdgeArm.Add_Tick({
+    $script:EdgeArm.Stop()
+    $script:EdgeArmed = $true
+    # The held-back start-up message appears now (its Draw-Bar starts the confetti with it); a cheer
+    # that was already showing at launch gets its confetti now too.
+    $dfr = $script:EdgeDeferred
+    $script:EdgeDeferred = $false
+    Draw-Bar
+    if ($dfr -and $window.IsVisible) { $script:EdgeSecs = 3.3; $script:EdgeKick.Stop(); $script:EdgeKick.Start() }
+})
+$script:EdgeKick = New-Object System.Windows.Threading.DispatcherTimer
+$script:EdgeKick.Interval = [TimeSpan]::FromMilliseconds(120)
+$script:EdgeKick.Add_Tick({ $script:EdgeKick.Stop(); Start-EdgeConfetti })
+
+$script:EdgeTimer = New-Object System.Windows.Threading.DispatcherTimer
+function Stop-EdgeConfetti {
+    $script:EdgeTimer.Stop()
+    foreach ($k in @($script:EdgeWin.Keys)) { try { $script:EdgeWin[$k].Hide() } catch { } }
+}
+$script:EdgeTimer.Add_Tick({ Stop-EdgeConfetti })
+
+function Get-EdgeWindow([string]$side) {
+    if ($script:EdgeWin.ContainsKey($side)) { return $script:EdgeWin[$side] }
+    $t = New-Object System.Windows.Window
+    $t.WindowStyle = 'None'
+    $t.AllowsTransparency = $true
+    $t.ResizeMode = 'NoResize'
+    $t.Topmost = $true
+    $t.ShowInTaskbar = $false
+    $t.ShowActivated = $false
+    $t.Focusable = $false
+    $t.IsHitTestVisible = $false
+    $t.Background = [System.Windows.Media.Brushes]::Transparent
+    $t.WindowStartupLocation = 'Manual'
+    $script:EdgeWin[$side] = $t
+    return $t
+}
+
+function Start-EdgeConfetti {
+    # A few pieces of confetti drifting away from the free edge of the bar (the top edge when docked
+    # above the taskbar, the bottom edge when docked at the top, both when floating). Each strip is a
+    # separate, click-through window that never takes focus, so the bar's reserved space and the
+    # other windows are untouched.
+    if (-not $S.BalanceConfetti -or $script:HiddenFs -or -not $script:NativeOk) { return }
+    try {
+        $secs = [double]$script:EdgeSecs
+        $loop = ($secs -gt 4)
+        $br  = Get-BarRectPx
+        $tsc = Get-ScaleAt ([int]$br[0] + 1) ([int]$br[1] + 1)
+        if ($S.Docked) { if ($S.DockEdge -eq 'top') { $sides = @('below') } else { $sides = @('above') } }
+        else { $sides = @('above', 'below') }
+        $h = 28.0
+        $wd = ($br[2] - $br[0]) / $tsc
+        $cols = @('#e74c3c', '#f1c40f', '#2ecc71', '#3498db', '#9b59b6', '#e67e22')
+        $rnd = New-Object System.Random
+        foreach ($side in $sides) {
+            $t = Get-EdgeWindow $side
+            $cv = New-Object System.Windows.Controls.Canvas
+            $cv.Width = $wd; $cv.Height = $h
+            $cv.IsHitTestVisible = $false
+            for ($i = 0; $i -lt 22; $i++) {
+                if ($i % 3 -eq 0) { $r = New-Object System.Windows.Shapes.Ellipse } else { $r = New-Object System.Windows.Shapes.Rectangle }
+                $r.Width = 4 + $rnd.Next(0, 3); $r.Height = $r.Width
+                $r.Fill = New-Brush $cols[$rnd.Next(0, $cols.Count)]
+                $r.IsHitTestVisible = $false
+                $r.Opacity = 0
+                [System.Windows.Controls.Canvas]::SetLeft($r, $rnd.NextDouble() * ($wd - 8))
+                if ($side -eq 'above') { [System.Windows.Controls.Canvas]::SetTop($r, $h - 6); $dir = -1.0 }
+                else { [System.Windows.Controls.Canvas]::SetTop($r, 1); $dir = 1.0 }
+                $ty = New-Object System.Windows.Media.TranslateTransform
+                $r.RenderTransform = $ty
+                $dur = [System.Windows.Duration]::new([TimeSpan]::FromMilliseconds(900 + $rnd.Next(0, 800)))
+                $bt  = [TimeSpan]::FromMilliseconds($rnd.Next(0, 1100))
+                $ay = [System.Windows.Media.Animation.DoubleAnimation]::new(0.0, ($dir * (8 + $rnd.NextDouble() * ($h - 14))), $dur)
+                $ay.BeginTime = $bt
+                if ($loop) { $ay.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever }
+                $ty.BeginAnimation([System.Windows.Media.TranslateTransform]::YProperty, $ay)
+                $kf = New-Object System.Windows.Media.Animation.DoubleAnimationUsingKeyFrames
+                $kf.BeginTime = $bt
+                $kf.Duration = $dur
+                if ($loop) { $kf.RepeatBehavior = [System.Windows.Media.Animation.RepeatBehavior]::Forever }
+                [void]$kf.KeyFrames.Add((New-Object System.Windows.Media.Animation.LinearDoubleKeyFrame(0.0, [System.Windows.Media.Animation.KeyTime]::FromPercent(0.0))))
+                [void]$kf.KeyFrames.Add((New-Object System.Windows.Media.Animation.LinearDoubleKeyFrame(0.9, [System.Windows.Media.Animation.KeyTime]::FromPercent(0.15))))
+                [void]$kf.KeyFrames.Add((New-Object System.Windows.Media.Animation.LinearDoubleKeyFrame(0.0, [System.Windows.Media.Animation.KeyTime]::FromPercent(1.0))))
+                $r.BeginAnimation([System.Windows.UIElement]::OpacityProperty, $kf)
+                [void]$cv.Children.Add($r)
+            }
+            $t.Content = $cv
+            $t.Width = $wd; $t.Height = $h
+            if ($side -eq 'above') { $yPx = $br[1] - $h * $tsc } else { $yPx = $br[3] }
+            $xPx = $br[0]
+            $t.Left = $xPx / $tsc
+            $t.Top  = $yPx / $tsc
+            $first = -not $t.IsVisible
+            if ($first) { $t.Show() }
+            $hw = (New-Object System.Windows.Interop.WindowInteropHelper($t)).Handle
+            if ($hw -ne [IntPtr]::Zero) {
+                if ($first) {
+                    # Click-through, never focused, out of Alt+Tab.
+                    $ex = [MeetBarNative]::GetWindowLong($hw, -20)
+                    [void][MeetBarNative]::SetWindowLong($hw, -20, ($ex -bor 0x08000000 -bor 0x80 -bor 0x20))
+                }
+                [MeetBarNative]::MoveTo($hw, [int]$xPx, [int]$yPx)
+            }
+        }
+        $script:EdgeTimer.Interval = [TimeSpan]::FromMilliseconds($secs * 1000.0)
+        $script:EdgeTimer.Stop()
+        $script:EdgeTimer.Start()
+    } catch { Log-Error 'EdgeConfetti' $_ }
 }
 
 function Draw-BarCore {
     $canvas.Children.Clear()
+    if ($script:ConfettiLayer) { [void]$canvas.Children.Add($script:ConfettiLayer) }
     $script:AnimRecs.Clear()
     $width  = $window.ActualWidth
     if (-not $width -or $width -le 1) { $width = $window.Width }
@@ -1605,9 +1803,10 @@ function Draw-BarCore {
     $bal = Get-BalanceState
     if ($bal -ne '') {
         Draw-Balance $bal $blockH
-        if ($S.BalanceAutoClose -and -not $script:BalanceTimer.IsEnabled) {
+        if ($S.BalanceAutoClose) {
             # Redraw exactly when the message is due to disappear, not only at the next refresh.
             $left = [Math]::Max(0.5, $S.BalanceSeconds - ((Get-Date) - $script:BalanceShownAt).TotalSeconds)
+            $script:BalanceTimer.Stop()
             $script:BalanceTimer.Interval = [TimeSpan]::FromSeconds($left)
             $script:BalanceTimer.Start()
         }
@@ -1625,9 +1824,14 @@ function Draw-BarCore {
             if ($nm) { $infoPills += (New-InfoPill ('next in ' + (Format-Countdown (($nm.Start - $now).TotalMinutes))) $script:ColorJoin -1.0 $blockH ('Next meeting: ' + $nm.Subject + ' at ' + (Fmt-Time $nm.Start))) }
         }
         $nb = Get-StreakBlocks $now $ve
-        if ($nb -ge 3) { $infoPills += (New-InfoPill ([string]$nb + ' free blocks in a row - treat yourself') (Get-Pal 'ColorFree') -1.0 $blockH 'A long free stretch just started') }
+        $script:StreakNoteN = 0
+        if ($nb -ge 3) {
+            $script:StreakNoteN = $nb
+            $skey = [string]$script:StreakStart.Ticks
+            if ($skey -ne $script:StreakKey) { $script:StreakKey = $skey; $script:EdgePending = $true; $script:EdgeSecs = 3.3 }
+        }
         $fp = Get-FridayPill $now $day
-        if ($fp) { $infoPills += (New-InfoPill $fp.Text (Get-Pal 'ColorAccepted') $fp.Frac $blockH 'Friday: the weekend is loading') }
+        if ($fp) { $fpill = New-InfoPill $fp.Text (Get-Pal 'ColorAccepted') $fp.Frac $blockH 'Friday: the weekend is loading (click to hide)'; $fpill.Tag = 'friday-close'; $infoPills += $fpill }
     }
     $pillTotal = 0.0
     foreach ($ip in $infoPills) { $pillTotal += $ip.Width + 4 }
@@ -1818,6 +2022,42 @@ function Draw-BarCore {
         [void]$canvas.Children.Add($jb)
         [void]$script:AnimRecs.Add([pscustomobject]@{ Kind = 'join'; El = $jb; Ev = $ev; Jw = $jw })
         $prevEnd = $jx + $jw + 4
+    }
+    # Free-streak cheer: wherever 3 or more free blocks follow each other (still ahead of now), a
+    # short text sits inside a 3-block range of that free stretch.
+    if ($S.FreeStreak -and $script:DayOffset -eq 0) {
+        $fsz = [Math]::Max(8, [Math]::Min(11, $blockH - 6))
+        foreach ($gp in (Get-FreeGaps $now $vs $ve)) {
+            $g0 = $gp.Start
+            $g1 = $g0.AddMinutes(3 * $BlockMinutes)
+            $sx0 = TimeToX $g0
+            $sw  = (TimeToX $g1) - $sx0 - 4
+            $gk = [string]$gp.Start.Ticks
+            if (-not $script:CheerPick.ContainsKey($gk)) { $script:CheerPick[$gk] = Get-Random -Maximum 2 }
+            $short = @('Yay! Free time!', 'No Distractions')[$script:CheerPick[$gk]]
+            $cheer = $null
+            foreach ($cand in @('Free time - treat yourself!', $short)) {
+                if ($sw -ge ($cand.Length * $fsz * 0.62 + 14)) { $cheer = $cand; break }
+            }
+            if (-not $cheer) { continue }
+            $nb2 = New-Object System.Windows.Controls.Border
+            $nb2.Height = $blockH
+            $nb2.Width = $sw
+            $nb2.CornerRadius = New-Object System.Windows.CornerRadius(3)
+            $nb2.BorderThickness = New-Object System.Windows.Thickness(1)
+            $nb2.BorderBrush = New-Brush (Get-Pal 'ColorFree')
+            $nb2.Background  = New-Brush $script:Edge
+            $nb2.Opacity = 0.92
+            $nb2.IsHitTestVisible = $false
+            $nb2.Tag = 'cheer'
+            $cl = New-Label $cheer $fsz $script:Fg
+            $cl.HorizontalAlignment = 'Center'
+            $cl.TextTrimming = 'None'
+            $nb2.Child = $cl
+            [System.Windows.Controls.Canvas]::SetLeft($nb2, $sx0 + 2)
+            [System.Windows.Controls.Canvas]::SetTop($nb2, $BlockInset)
+            [void]$canvas.Children.Add($nb2)
+        }
     }
     # The now line goes on last: on top of the meetings and the Join pills.
     if ($nowEl) {
@@ -2297,12 +2537,34 @@ if (Test-Path $OldStartupLink) {
 }
 
 # ----------------------------- SETTINGS WINDOW ------------------------------
+# Settings texts come from texts.ini (next to this script). A missing file or key just falls back
+# to the built-in English text, so the file can be edited, shortened or deleted safely.
+$script:Texts = @{}
+try {
+    $tf = Join-Path $ScriptDir 'texts.ini'
+    if (Test-Path $tf) {
+        foreach ($ln in [System.IO.File]::ReadAllLines($tf, [System.Text.Encoding]::UTF8)) {
+            $t0 = $ln.Trim()
+            if ($t0 -eq '' -or $t0.StartsWith('#') -or $t0.StartsWith(';')) { continue }
+            $eq = $t0.IndexOf('=')
+            if ($eq -lt 1) { continue }
+            $v0 = $t0.Substring($eq + 1).Trim()
+            if ($v0 -ne '') { $script:Texts[$t0.Substring(0, $eq).Trim()] = $v0 }
+        }
+    }
+} catch { }
+function T([string]$key, [string]$default) {
+    if ($script:Texts.ContainsKey($key)) { return [string]$script:Texts[$key] }
+    return $default
+}
+
 function Add-SettingRow([string]$label, $control) {
     $row = New-Object System.Windows.Controls.DockPanel
     $row.Margin = New-Object System.Windows.Thickness(0, 3, 0, 3)
     $l = New-Object System.Windows.Controls.TextBlock
     $l.Text  = $label
-    $l.Width = 190
+    $l.Width = 250
+    $l.TextWrapping = 'Wrap'
     $l.VerticalAlignment = 'Center'
     [void]$row.Children.Add($l)
     [void]$row.Children.Add($control)
@@ -2354,7 +2616,10 @@ function Add-SettingText([string]$key, [string]$label, [string]$value) {
 
 function Add-SettingCheck([string]$key, [string]$label, [bool]$value) {
     $c = New-Object System.Windows.Controls.CheckBox
-    $c.Content   = $label
+    $lt = New-Object System.Windows.Controls.TextBlock
+    $lt.Text = $label
+    $lt.TextWrapping = 'Wrap'
+    $c.Content   = $lt
     $c.IsChecked = $value
     $c.Margin    = New-Object System.Windows.Thickness(0, 4, 0, 4)
     $script:Ui[$key] = $c
@@ -2364,6 +2629,7 @@ function Add-SettingCheck([string]$key, [string]$label, [bool]$value) {
 function Add-SettingHeading([string]$text) {
     $h = New-Object System.Windows.Controls.TextBlock
     $h.Text = $text
+    $h.TextWrapping = 'Wrap'
     $h.FontWeight = [System.Windows.FontWeights]::SemiBold
     $h.Margin = New-Object System.Windows.Thickness(0, 12, 0, 4)
     [void]$script:Ui.Panel.Children.Add($h)
@@ -2402,7 +2668,12 @@ function Save-FromSettingsWindow {
     $S.PulseMinutes    = Read-IntBox $u.PulseMinutes $S.PulseMinutes 1 60
     $S.SmoothNow       = [bool]$u.SmoothNow.IsChecked
     $S.FridayMode      = [bool]$u.FridayMode.IsChecked
+    $S.FridayAutoClose = [bool]$u.FridayAutoClose.IsChecked
+    $S.FridaySeconds   = Read-IntBox $u.FridaySeconds $S.FridaySeconds 3 3600
+    $S.ConfettiSeconds = Read-IntBox $u.ConfettiSeconds $S.ConfettiSeconds 1 30
+    $script:FridayDismissed = $false; $script:FridayShownAt = $null
     $S.FreeStreak      = [bool]$u.FreeStreak.IsChecked
+    $S.BalanceConfetti = [bool]$u.BalanceConfetti.IsChecked
     $S.SlowWhenHidden  = [bool]$u.SlowWhenHidden.IsChecked
     $tix = [int]$u.Theme.SelectedIndex
     if ($tix -ge 0 -and $tix -lt $script:ThemeKeys.Count) { $S.Theme = $script:ThemeKeys[$tix] }
@@ -2437,8 +2708,9 @@ function Save-FromSettingsWindow {
 
 function Show-Settings {
     $dlg = New-Object System.Windows.Window
-    $dlg.Title = 'MeetBar settings'
-    $dlg.SizeToContent = 'WidthAndHeight'
+    $dlg.Title = (T 'WindowTitle' 'MeetBar settings')
+    $dlg.SizeToContent = 'Height'
+    $dlg.Width = 640
     $dlg.ResizeMode = 'NoResize'
     $dlg.Topmost = $true
     $dlg.WindowStartupLocation = 'CenterScreen'
@@ -2448,10 +2720,10 @@ function Show-Settings {
     $panel.Margin = New-Object System.Windows.Thickness(18, 10, 18, 16)
     $script:Ui = @{ Panel = $panel; Dialog = $dlg }
 
-    Add-SettingHeading 'Hours shown on the bar'
-    Add-SettingCheck 'Time24Hour' 'Use 24-hour clock (untick for AM/PM)' $S.Time24Hour
-    Add-SettingCombo 'StartHour' 'Day starts at' @(0..23 | ForEach-Object { Fmt-Hour $_ }) (Fmt-Hour ([int]$S.StartHour))
-    Add-SettingCombo 'EndHour' 'Day ends at' @(1..24 | ForEach-Object { Fmt-Hour $_ }) (Fmt-Hour ([int]$S.EndHour))
+    Add-SettingHeading (T 'HeadingHoursShownOnTheBar' 'Hours shown on the bar')
+    Add-SettingCheck 'Time24Hour' (T 'Time24Hour' 'Use 24-hour clock (untick for AM/PM)') $S.Time24Hour
+    Add-SettingCombo 'StartHour' (T 'StartHour' 'Day starts at') @(0..23 | ForEach-Object { Fmt-Hour $_ }) (Fmt-Hour ([int]$S.StartHour))
+    Add-SettingCombo 'EndHour' (T 'EndHour' 'Day ends at') @(1..24 | ForEach-Object { Fmt-Hour $_ }) (Fmt-Hour ([int]$S.EndHour))
     $script:Ui.Time24Hour.Add_Click({
         # Relabel the hour lists at once when the format is switched.
         $u = $script:Ui
@@ -2465,55 +2737,55 @@ function Show-Settings {
         $u.StartHour.SelectedIndex = $si
         $u.EndHour.SelectedIndex   = $ei
     })
-    Add-SettingNumber 'RefreshSeconds' 'Check Outlook every (seconds)' $S.RefreshSeconds
+    Add-SettingNumber 'RefreshSeconds' (T 'RefreshSeconds' 'Check Outlook every (seconds)') $S.RefreshSeconds
 
-    Add-SettingHeading 'Meetings and alerts'
-    Add-SettingNumber 'AlertMinutes' 'Heads-up before start (minutes)' $S.AlertMinutes
-    Add-SettingCheck 'SoundPing' 'Play a soft chime 1 minute before a meeting' $S.SoundPing
+    Add-SettingHeading (T 'HeadingMeetingsAndAlerts' 'Meetings and alerts')
+    Add-SettingNumber 'AlertMinutes' (T 'AlertMinutes' 'Heads-up before start (minutes)') $S.AlertMinutes
+    Add-SettingCheck 'SoundPing' (T 'SoundPing' 'Play a soft chime 1 minute before a meeting') $S.SoundPing
     $cdKeys  = @('off', 'bar', 'tray', 'both')
     $cdNames = @('Off', 'On the bar', 'In the tray icon tooltip', 'On the bar and tray')
     $cdi = [Array]::IndexOf($cdKeys, [string]$S.Countdown)
     if ($cdi -lt 0) { $cdi = 0 }
-    Add-SettingCombo 'Countdown' 'Show time until the next meeting' $cdNames $cdNames[$cdi]
+    Add-SettingCombo 'Countdown' (T 'Countdown' 'Show time until the next meeting') $cdNames $cdNames[$cdi]
     $script:Ui.Countdown.Width = 170
-    Add-SettingCheck 'ShowNames' 'Show meeting names on the bar' $S.ShowNames
-    Add-SettingCheck 'ShowTimeInLabel' 'Show the start time before each meeting name' $S.ShowTimeInLabel
-    Add-SettingCheck 'ShowFocus' 'Show Focus time blocks' $S.ShowFocus
-    Add-SettingCombo 'PastFade' 'Fade past meetings (%)' @(0, 25, 40, 55, 70, 85) ([int][Math]::Round($S.PastFade * 100))
+    Add-SettingCheck 'ShowNames' (T 'ShowNames' 'Show meeting names on the bar') $S.ShowNames
+    Add-SettingCheck 'ShowTimeInLabel' (T 'ShowTimeInLabel' 'Show the start time before each meeting name') $S.ShowTimeInLabel
+    Add-SettingCheck 'ShowFocus' (T 'ShowFocus' 'Show Focus time blocks') $S.ShowFocus
+    Add-SettingCombo 'PastFade' (T 'PastFade' 'Fade past meetings (%)') @(0, 25, 40, 55, 70, 85) ([int][Math]::Round($S.PastFade * 100))
 
-    Add-SettingHeading 'Hover and layout'
-    Add-SettingCheck 'CompressPast' 'Make past time narrower, giving the rest of the day more room' $S.CompressPast
-    Add-SettingCheck 'HoverExpand' 'Widen a meeting when you point at it (smooth, uses a little more CPU; not together with the option above)' $S.HoverExpand
-    Add-SettingCheck 'HoverPopup' 'Point at overlapping meetings to see them in a list (uses a little more CPU and memory)' $S.HoverPopup
-    Add-SettingCheck 'PopupActiveOnly' 'In that list, leave out meetings that are already over' $S.PopupActiveOnly
+    Add-SettingHeading (T 'HeadingHoverAndLayout' 'Hover and layout')
+    Add-SettingCheck 'CompressPast' (T 'CompressPast' 'Make past time narrower, giving the rest of the day more room') $S.CompressPast
+    Add-SettingCheck 'HoverExpand' (T 'HoverExpand' 'Widen a meeting when you point at it (smooth, uses a little more CPU; not together with the option above)') $S.HoverExpand
+    Add-SettingCheck 'HoverPopup' (T 'HoverPopup' 'Point at overlapping meetings to see them in a list (uses a little more CPU and memory)') $S.HoverPopup
+    Add-SettingCheck 'PopupActiveOnly' (T 'PopupActiveOnly' 'In that list, leave out meetings that are already over') $S.PopupActiveOnly
     $script:Ui.PopupActiveOnly.Margin = New-Object System.Windows.Thickness(24, 4, 0, 4)
     $script:Ui.PopupActiveOnly.IsEnabled = [bool]$S.HoverPopup
     $script:Ui.HoverPopup.Add_Click({ $script:Ui.PopupActiveOnly.IsEnabled = [bool]$script:Ui.HoverPopup.IsChecked })
     $script:Ui.CompressPast.Add_Click({ if ($script:Ui.CompressPast.IsChecked) { $script:Ui.HoverExpand.IsChecked = $false } })
     $script:Ui.HoverExpand.Add_Click({ if ($script:Ui.HoverExpand.IsChecked) { $script:Ui.CompressPast.IsChecked = $false } })
 
-    Add-SettingHeading 'Look'
+    Add-SettingHeading (T 'HeadingLook' 'Look')
     $themeNow = $script:ThemeNames[0]
     $ti = [Array]::IndexOf($script:ThemeKeys, [string]$S.Theme)
     if ($ti -ge 0) { $themeNow = $script:ThemeNames[$ti] }
-    Add-SettingCombo 'Theme' 'Colour theme' $script:ThemeNames $themeNow
+    Add-SettingCombo 'Theme' (T 'Theme' 'Colour theme') $script:ThemeNames $themeNow
     $script:Ui.Theme.Width = 200
-    Add-SettingCheck 'NowGlow' 'Soft glow around the "now" line (slight extra CPU)' $S.NowGlow
-    Add-SettingCheck 'NowPulse' 'Pulse the "now" line shortly before a meeting' $S.NowPulse
-    Add-SettingNumber 'PulseMinutes' 'Start pulsing before (minutes)' $S.PulseMinutes
+    Add-SettingCheck 'NowGlow' (T 'NowGlow' 'Soft glow around the "Now" line (slight extra CPU)') $S.NowGlow
+    Add-SettingCheck 'NowPulse' (T 'NowPulse' 'Pulse the "Now" line shortly before a meeting') $S.NowPulse
+    Add-SettingNumber 'PulseMinutes' (T 'PulseMinutes' 'Start pulsing before (minutes)') $S.PulseMinutes
     $script:Ui['PulseRow'] = $script:Ui['LastRow']
     $script:Ui.PulseRow.Margin = New-Object System.Windows.Thickness(24, 3, 0, 3)
     $script:Ui.PulseRow.IsEnabled = [bool]$S.NowPulse
     $script:Ui.NowPulse.Add_Click({ $script:Ui.PulseRow.IsEnabled = [bool]$script:Ui.NowPulse.IsChecked })
-    Add-SettingCheck 'SmoothNow' 'Move the "now" line smoothly instead of in steps' $S.SmoothNow
+    Add-SettingCheck 'SmoothNow' (T 'SmoothNow' 'Move the "Now" line smoothly instead of in steps') $S.SmoothNow
 
-    Add-SettingHeading 'Work-life balance'
-    Add-SettingCheck 'BalanceMode' 'Show a message instead of the calendar outside your day' $S.BalanceMode
-    Add-SettingCheck 'MoodMessages' 'Vary the message instead of showing one fixed line' $S.MoodMessages
+    Add-SettingHeading (T 'HeadingWorkLifeBalance' 'Work-life balance')
+    Add-SettingCheck 'BalanceMode' (T 'BalanceMode' 'Show a fun text message instead of the calendar when you are outside your selected day time') $S.BalanceMode
+    Add-SettingCheck 'MoodMessages' (T 'MoodMessages' 'Randomize the fun text message everytime') $S.MoodMessages
     $script:Ui.MoodMessages.Margin = New-Object System.Windows.Thickness(24, 4, 0, 4)
-    Add-SettingCheck 'BalanceAutoClose' 'Hide the message by itself (otherwise only the X closes it)' $S.BalanceAutoClose
+    Add-SettingCheck 'BalanceAutoClose' (T 'BalanceAutoClose' 'Auto-hide the text message (otherwise only clicking the X closes it)') $S.BalanceAutoClose
     $script:Ui.BalanceAutoClose.Margin = New-Object System.Windows.Thickness(24, 4, 0, 4)
-    Add-SettingNumber 'BalanceSeconds' 'Hide after (seconds)' $S.BalanceSeconds
+    Add-SettingNumber 'BalanceSeconds' (T 'BalanceSeconds' 'Auto-hide after (seconds)') $S.BalanceSeconds
     $script:Ui['SecondsRow'] = $script:Ui['LastRow']
     $script:Ui.SecondsRow.Margin = New-Object System.Windows.Thickness(48, 3, 0, 3)
     # The sub-options only apply while the message option is ticked.
@@ -2529,37 +2801,58 @@ function Show-Settings {
     $script:Ui.BalanceAutoClose.Add_Click({
         $script:Ui.SecondsRow.IsEnabled = ([bool]$script:Ui.BalanceMode.IsChecked -and [bool]$script:Ui.BalanceAutoClose.IsChecked)
     })
-    Add-SettingCheck 'FridayMode' 'Friday mode: "Weekend loading" bar after lunch and confetti at the end of the day' $S.FridayMode
-    Add-SettingCheck 'FreeStreak' 'Cheer when 3 or more free blocks in a row begin' $S.FreeStreak
+    Add-SettingCheck 'FridayMode' (T 'FridayMode' 'Friday mode: "Weekend loading" bar after lunch and confetti at the end of the day') $S.FridayMode
+    Add-SettingCheck 'FridayAutoClose' (T 'FridayAutoClose' 'Auto-hide the "Weekend loading" bar (otherwise it stays until the day ends; click it to hide)') $S.FridayAutoClose
+    $script:Ui.FridayAutoClose.Margin = New-Object System.Windows.Thickness(24, 4, 0, 4)
+    Add-SettingNumber 'FridaySeconds' (T 'FridaySeconds' 'Auto-hide after (seconds)') $S.FridaySeconds
+    $script:Ui['FridaySecRow'] = $script:Ui['LastRow']
+    $script:Ui.FridaySecRow.Margin = New-Object System.Windows.Thickness(48, 3, 0, 3)
+    Add-SettingNumber 'ConfettiSeconds' (T 'ConfettiSeconds' 'Confetti lasts (seconds; click the bar to stop it)') $S.ConfettiSeconds
+    $script:Ui['ConfettiRow'] = $script:Ui['LastRow']
+    $script:Ui.ConfettiRow.Margin = New-Object System.Windows.Thickness(24, 3, 0, 3)
+    $script:Ui.FridayAutoClose.IsEnabled = [bool]$S.FridayMode
+    $script:Ui.ConfettiRow.IsEnabled = [bool]$S.FridayMode
+    $script:Ui.FridaySecRow.IsEnabled = ([bool]$S.FridayMode -and [bool]$S.FridayAutoClose)
+    $script:Ui.FridayMode.Add_Click({
+        $on = [bool]$script:Ui.FridayMode.IsChecked
+        $script:Ui.FridayAutoClose.IsEnabled = $on
+        $script:Ui.ConfettiRow.IsEnabled = $on
+        $script:Ui.FridaySecRow.IsEnabled = ($on -and [bool]$script:Ui.FridayAutoClose.IsChecked)
+    })
+    $script:Ui.FridayAutoClose.Add_Click({
+        $script:Ui.FridaySecRow.IsEnabled = ([bool]$script:Ui.FridayMode.IsChecked -and [bool]$script:Ui.FridayAutoClose.IsChecked)
+    })
+    Add-SettingCheck 'FreeStreak' (T 'FreeStreak' 'Cheer message wherever 3 or more free blocks follow each other (shown inside a 3-block range of that free time only)') $S.FreeStreak
+    Add-SettingCheck 'BalanceConfetti' (T 'BalanceConfetti' 'Small confetti along the free edge of the bar when a balance or cheer message appears') $S.BalanceConfetti
 
-    Add-SettingHeading 'Window and behaviour'
+    Add-SettingHeading (T 'HeadingWindowAndBehaviour' 'Window and behaviour')
     $modeNow = 'Overlay (floats on top)'
     if ($S.Docked) { if ($S.DockEdge -eq 'top') { $modeNow = 'Docked at top' } else { $modeNow = 'Docked above taskbar' } }
-    Add-SettingCombo 'Mode' 'Position' @('Overlay (floats on top)', 'Docked above taskbar', 'Docked at top') $modeNow
+    Add-SettingCombo 'Mode' (T 'Mode' 'Position') @('Overlay (floats on top)', 'Docked above taskbar', 'Docked at top') $modeNow
     $script:Ui.Mode.Width = 170
-    Add-SettingCheck 'SlowWhenHidden' 'Use less CPU while the PC is locked or a full-screen app covers the bar' $S.SlowWhenHidden
-    Add-SettingCheck 'DimWhenIdle' 'Dim the bar when the mouse is away' $S.DimWhenIdle
-    Add-SettingNumber 'IdleSeconds' 'Dim after (seconds)' $S.IdleSeconds
-    Add-SettingCheck 'HideFullScreen' 'Hide the bar while a full-screen app or video is showing' $S.HideFullScreen
-    Add-SettingCheck 'HideFromCapture' 'Hide the bar from screen sharing and screenshots' $S.HideFromCapture
-    Add-SettingCheck 'ClickThrough' 'Click-through (turn off again from the tray icon)' $S.ClickThrough
-    Add-SettingCheck 'Startup' 'Start MeetBar with Windows' (Test-Path $StartupLink)
+    Add-SettingCheck 'SlowWhenHidden' (T 'SlowWhenHidden' 'Use less CPU while the PC is locked or a full-screen app covers the bar') $S.SlowWhenHidden
+    Add-SettingCheck 'DimWhenIdle' (T 'DimWhenIdle' 'Dim the bar when the mouse is away') $S.DimWhenIdle
+    Add-SettingNumber 'IdleSeconds' (T 'IdleSeconds' 'Dim after (seconds)') $S.IdleSeconds
+    Add-SettingCheck 'HideFullScreen' (T 'HideFullScreen' 'Hide the bar while a full-screen app or video is showing') $S.HideFullScreen
+    Add-SettingCheck 'HideFromCapture' (T 'HideFromCapture' 'Hide the bar from screen sharing and screenshots') $S.HideFromCapture
+    Add-SettingCheck 'ClickThrough' (T 'ClickThrough' 'Click-through (turn off again from the tray icon)') $S.ClickThrough
+    Add-SettingCheck 'Startup' (T 'Startup' 'Start MeetBar with Windows') (Test-Path $StartupLink)
 
-    Add-SettingHeading 'Colours (hex codes such as #2ecc71; only used by the first two themes)'
-    foreach ($pair in $ColorKeys) { Add-SettingText $pair[0] $pair[1] ([string]$S[$pair[0]]) }
+    Add-SettingHeading (T 'HeadingColours' 'Colours (hex codes such as #2ecc71; only used by the first two themes)')
+    foreach ($pair in $ColorKeys) { Add-SettingText $pair[0] (T $pair[0] $pair[1]) ([string]$S[$pair[0]]) }
 
     $buttons = New-Object System.Windows.Controls.StackPanel
     $buttons.Orientation = 'Horizontal'
     $buttons.HorizontalAlignment = 'Right'
     $buttons.Margin = New-Object System.Windows.Thickness(0, 16, 0, 0)
     $ok = New-Object System.Windows.Controls.Button
-    $ok.Content = 'Save'
+    $ok.Content = (T 'ButtonSave' 'Save')
     $ok.Width = 80
     $ok.IsDefault = $true
     $ok.Margin = New-Object System.Windows.Thickness(0, 0, 8, 0)
     $ok.Add_Click({ Save-FromSettingsWindow; $script:Ui.Dialog.Close() })
     $cancel = New-Object System.Windows.Controls.Button
-    $cancel.Content = 'Cancel'
+    $cancel.Content = (T 'ButtonCancel' 'Cancel')
     $cancel.Width = 80
     $cancel.IsCancel = $true
     $cancel.Add_Click({ $script:Ui.Dialog.Close() })
@@ -2570,6 +2863,7 @@ function Show-Settings {
     # Scrolls if the window would be taller than the screen.
     $sv = New-Object System.Windows.Controls.ScrollViewer
     $sv.VerticalScrollBarVisibility = 'Auto'
+    $sv.HorizontalScrollBarVisibility = 'Disabled'
     $sv.Content = $panel
     $dlg.MaxHeight = [Math]::Max(400.0, [System.Windows.SystemParameters]::WorkArea.Height * 0.92)
     $dlg.Content = $sv
@@ -2584,7 +2878,9 @@ $window.Add_MouseLeftButtonDown({
     if ($src -is [System.Windows.FrameworkElement] -and $src.Tag) { $tag = [string]$src.Tag }
 
     if ($tag -eq 'today') { Set-DayOffset 0; return }
-    if ($tag -eq 'balance-close') { $script:BalanceDismissed = $true; Draw-Bar; return }
+    if ($ea.ClickCount -ge 1 -and $script:ConfettiLayer) { Stop-Confetti; return }
+    if ($tag -eq 'friday-close') { $script:FridayDismissed = $true; Draw-Bar; return }
+    if ($tag -eq 'balance-close') { $script:BalanceDismissed = $true; Stop-EdgeConfetti; Draw-Bar; return }
     if ($tag -like 'join:*') {
         $i = [int]$tag.Substring(5)
         if ($i -ge 0 -and $i -lt $script:Events.Count) { Open-Join ([string]$script:Events[$i].JoinUrl) }
@@ -2832,6 +3128,7 @@ $window.Add_Loaded({
     Refresh-All
     # Re-check the placement shortly after start, once Windows has settled the scaling.
     $script:SettleTimer.Start()
+    $script:EdgeArm.Start()
     # Never start somewhere that is not on any monitor.
     try {
         $rr = Get-BarRectPx; $onScreen = $false

@@ -34,7 +34,7 @@ set "BK=!OLD!\backup-!OLDVER!"
 if exist "!BK!" set "BK=!BK!-%RANDOM%"
 mkdir "!BK!"
 echo Backing up version !OLDVER! to !BK!
-for %%f in (MeetBar.ps1 MeetBar.cs MeetBar.exe build_exe.bat choose_icon.bat run.bat reset_position.bat diagnose.bat diagnose.ps1 upgrade.bat restore_backup.bat meetbar.ico README.md DEVELOPER.md CHANGELOG.md ROADMAP.md LICENSE meetbar_settings.json) do (
+for %%f in (MeetBar.ps1 MeetBar.cs MeetBar.exe build_exe.bat choose_icon.bat run.bat reset_position.bat diagnose.bat diagnose.ps1 upgrade.bat restore_backup.bat meetbar.ico texts.ini README.md DEVELOPER.md CHANGELOG.md ROADMAP.md LICENSE meetbar_settings.json) do (
     if exist "!OLD!\%%f" copy /Y "!OLD!\%%f" "!BK!\" >nul
 )
 if exist "!OLD!\icons" xcopy /E /I /Y "!OLD!\icons" "!BK!\icons" >nul
@@ -45,9 +45,11 @@ for %%f in (MeetBar.ps1 MeetBar.cs build_exe.bat run.bat reset_position.bat diag
     if exist "!NEW!%%f" copy /Y "!NEW!%%f" "!OLD!\" >nul
 )
 if not exist "!OLD!\meetbar.ico" copy /Y "!NEW!meetbar.ico" "!OLD!\" >nul
+rem texts.ini is yours to edit: only copied when the old folder has none.
+if not exist "!OLD!\texts.ini" copy /Y "!NEW!texts.ini" "!OLD!\" >nul
 
 echo.
-echo Your settings (meetbar_settings.json) and your chosen icon were kept.
+echo Your settings (meetbar_settings.json) and your chosen icon and texts.ini were kept.
 echo Rebuilding MeetBar.exe...
 call "!OLD!\build_exe.bat"
 echo.

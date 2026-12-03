@@ -124,7 +124,7 @@ nears; works with or without the glow), and optional smooth gliding of the now l
 confetti burst when the day ends) and a *free-streak nudge* (a small label when 3 or more
 free blocks in a row begin). *Mood messages* replaces the fixed balance-mode message with a
 varied line that fits the time of day (a sub-option of balance mode). The message stays until you click its X, or
-tick *Hide the message by itself* and set the seconds. Minute/second settings are whole-number boxes; for
+tick *Hide the message by itself* and set the seconds. The free-streak cheer is a short text inside a 3-block range of any free time of 3 or more blocks in a row ("Free time - treat yourself!", or "Yay! Free time!" / "No Distractions" when narrow); *Small confetti along the free edge of the bar* (on by default) plays briefly whenever a balance message or the cheer appears, in separate click-through windows that never move other apps. *Friday mode* has the same choices: the "Weekend loading" bar can hide itself after a number of seconds (or click it to hide), and the confetti length is set in seconds (click the bar to stop it). To reword the Settings window, edit `texts.ini` (keep the names left of the `=`), then restart. Minute/second settings are whole-number boxes; for
 *Heads-up before start* enter 0 to turn the reminder off.
 
 **Next-meeting countdown (Settings, Meetings and alerts; "Show time until the next meeting"):** "next in 12 min" as a small label at the
