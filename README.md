@@ -124,7 +124,7 @@ nears; works with or without the glow), and optional smooth gliding of the now l
 confetti burst when the day ends) and a *free-streak nudge* (a small label when 3 or more
 free blocks in a row begin). *Mood messages* replaces the fixed balance-mode message with a
 varied line that fits the time of day (a sub-option of balance mode). The message stays until you click its X, or
-tick *Hide the message by itself* and set the seconds. The free-streak cheer is a short text inside a 3-block range of any free time of 3 or more blocks in a row ("Free time - treat yourself!", or "Yay! Free time!" / "No Distractions" when narrow); *Small confetti along the free edge of the bar* (on by default) plays briefly whenever a balance message or the cheer appears, in separate click-through windows that never move other apps. *Friday mode* has the same choices: the "Weekend loading" bar can hide itself after a number of seconds (or click it to hide), and the confetti length is set in seconds (click the bar to stop it). To reword the Settings window, edit `texts.ini` (keep the names left of the `=`), then restart. Minute/second settings are whole-number boxes; for
+tick *Hide the message by itself* and set the seconds. The free-streak cheer is a short text inside a 3-block range of any free time of 3 or more blocks in a row ("Free time - treat yourself!", or "Yay! Free time!" / "No Distractions" when narrow); *Small confetti along the free edge of the bar* (on by default) plays briefly whenever a balance message or the cheer appears, in separate click-through windows that never move other apps. *Friday mode* has the same choices: the "Weekend loading" bar can hide itself after a number of seconds (or click it to hide), and the confetti length is set in seconds (click the bar to stop it). Colours can be typed as hex codes or picked with the colour square next to each box (Windows colour picker). To reword the Settings window, edit `texts.ini` (keep the names left of the `=`), then restart. Minute/second settings are whole-number boxes; for
 *Heads-up before start* enter 0 to turn the reminder off.
 
 **Next-meeting countdown (Settings, Meetings and alerts; "Show time until the next meeting"):** "next in 12 min" as a small label at the
@@ -197,3 +197,24 @@ Outlook. Bug reports and pull requests are welcome.
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+## Screenshots
+
+> The images below are illustrations drawn from MeetBar's own layout and colours, with made-up meetings
+> ("Stand-up", "Sprint planning", ...). They contain no real calendar data. The generator is
+> `docs/make_images.py`.
+
+| | |
+|---|---|
+| ![Overview, dark](docs/images/01-overview-dark.png) | ![Overview, light](docs/images/02-overview-light.png) |
+| ![Clash pop-up](docs/images/03-hover-popup.png) | ![Compress past, times in labels](docs/images/04-compress-past-and-times.png) |
+| ![Free-time cheer](docs/images/05-free-time-cheer.png) | ![Friday mode](docs/images/06-friday-mode.png) |
+| ![Balance message, late](docs/images/07-balance-message-late.png) | ![Balance message, early](docs/images/08-balance-message-early.png) |
+| ![High contrast theme](docs/images/09-theme-high-contrast.png) | ![Accent theme](docs/images/10-theme-accent.png) |
+
+Animations: ![Balance message with confetti](docs/images/wlb-message-confetti.gif)
+![Friday mode confetti](docs/images/friday-mode-confetti.gif)
+![Free-time cheer](docs/images/free-time-cheer.gif)
+![Now line pulse](docs/images/now-line-pulse.gif)
+
+Settings window: ![Settings 1](docs/images/settings-part1.png) ![Settings 2](docs/images/settings-part2.png) ![Settings 3](docs/images/settings-part3.png)

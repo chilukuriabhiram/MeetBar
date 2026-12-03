@@ -6,6 +6,11 @@ is a full package, so you can go back to any earlier one.
 Numbering is MAJOR.MINOR.PATCH: a new batch of features or a big change raises MAJOR (2.0.0, 3.0.0),
 small additions raise MINOR (2.1.0, 2.2.0), bug fixes only raise PATCH (2.1.1).
 
+## 2.8.0
+- Settings, Colours: each colour now has a colour square next to the hex box. It shows the colour
+  (and follows what you type) and opens the Windows colour picker; the chosen colour is written
+  into the hex box. Typing a hex code still works.
+
 ## 2.7.1
 - Fix: the balance message's auto-hide time now counts from the moment the message is really on screen
   (after the 2-second start-up hold), so it is shown for the full auto-hide seconds, together with

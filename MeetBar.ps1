@@ -16,7 +16,7 @@
 # Everything adjustable lives in Settings (right-click the bar) and is saved
 # to meetbar_settings.json next to this file.
 
-$AppVersion   = '2.7.1'
+$AppVersion   = '2.8.0'
 $BlockMinutes = 30
 $BlockInset   = 4      # space above and below the pills
 $BlockGap     = 2      # space between pills
@@ -2614,6 +2614,54 @@ function Add-SettingText([string]$key, [string]$label, [string]$value) {
     Add-SettingRow $label $t
 }
 
+function Add-SettingColor([string]$key, [string]$label, [string]$value) {
+    # A hex box plus a small colour square: the square shows the colour and opens the Windows colour picker.
+    $t = New-Object System.Windows.Controls.TextBox
+    $t.Width = 90
+    $t.Text = $value
+    $sw = New-Object System.Windows.Controls.Button
+    $sw.Width = 30
+    $sw.Height = 22
+    $sw.Margin = New-Object System.Windows.Thickness(8, 0, 0, 0)
+    $sw.ToolTip = 'Pick a colour'
+    $sw.Tag = $t
+    $t.Tag = $sw
+    if ($value -match '^#[0-9a-fA-F]{6}$') { $sw.Background = New-Brush $value }
+    $t.Add_TextChanged({
+        param($snd, $ea)
+        $v = $snd.Text.Trim()
+        if ($v -match '^#[0-9a-fA-F]{6}$') { $snd.Tag.Background = New-Brush $v }
+    })
+    $sw.Add_Click({
+        param($snd, $ea)
+        try {
+            $box = $snd.Tag
+            $cd = New-Object System.Windows.Forms.ColorDialog
+            $cd.FullOpen = $true
+            $cd.AnyColor = $true
+            $cur = $box.Text.Trim()
+            if ($cur -match '^#([0-9a-fA-F]{2})([0-9a-fA-F]{2})([0-9a-fA-F]{2})$') {
+                $cd.Color = [System.Drawing.Color]::FromArgb([Convert]::ToInt32($matches[1], 16), [Convert]::ToInt32($matches[2], 16), [Convert]::ToInt32($matches[3], 16))
+            }
+            # Owned by the settings window, so the picker does not open behind it.
+            $nw = New-Object System.Windows.Forms.NativeWindow
+            $nw.AssignHandle((New-Object System.Windows.Interop.WindowInteropHelper($script:Ui.Dialog)).Handle)
+            $res = $cd.ShowDialog($nw)
+            $nw.ReleaseHandle()
+            if ($res -eq [System.Windows.Forms.DialogResult]::OK) {
+                $c = $cd.Color
+                $box.Text = ('#{0:x2}{1:x2}{2:x2}' -f $c.R, $c.G, $c.B)
+            }
+        } catch { Log-Error 'ColorPicker' $_ }
+    })
+    $sp = New-Object System.Windows.Controls.StackPanel
+    $sp.Orientation = 'Horizontal'
+    [void]$sp.Children.Add($t)
+    [void]$sp.Children.Add($sw)
+    $script:Ui[$key] = $t
+    Add-SettingRow $label $sp
+}
+
 function Add-SettingCheck([string]$key, [string]$label, [bool]$value) {
     $c = New-Object System.Windows.Controls.CheckBox
     $lt = New-Object System.Windows.Controls.TextBlock
@@ -2838,8 +2886,8 @@ function Show-Settings {
     Add-SettingCheck 'ClickThrough' (T 'ClickThrough' 'Click-through (turn off again from the tray icon)') $S.ClickThrough
     Add-SettingCheck 'Startup' (T 'Startup' 'Start MeetBar with Windows') (Test-Path $StartupLink)
 
-    Add-SettingHeading (T 'HeadingColours' 'Colours (hex codes such as #2ecc71; only used by the first two themes)')
-    foreach ($pair in $ColorKeys) { Add-SettingText $pair[0] (T $pair[0] $pair[1]) ([string]$S[$pair[0]]) }
+    Add-SettingHeading (T 'HeadingColours' 'Colours (type a hex code such as #2ecc71, or click the colour square; only used by the first two themes)')
+    foreach ($pair in $ColorKeys) { Add-SettingColor $pair[0] (T $pair[0] $pair[1]) ([string]$S[$pair[0]]) }
 
     $buttons = New-Object System.Windows.Controls.StackPanel
     $buttons.Orientation = 'Horizontal'
